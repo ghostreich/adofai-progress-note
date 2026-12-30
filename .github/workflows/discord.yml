@@ -1,5 +1,7 @@
-# 릴리스를 올리면 디스코드 채널에 변경 내역을 보냅니다.
-# 웹후크 주소는 Settings > Secrets and variables > Actions 의 DISCORD_WEBHOOK 에만 넣습니다. 이 파일에 적지 마세요.
+# 릴리스를 올리면 디스코드 채널에 변경 내역을 보냅니다. 자세한 것은 .github/scripts/discord.ps1
+# 비밀 값은 Settings > Secrets and variables > Actions 에만 넣습니다. 이 파일에 적지 마세요.
+#   DISCORD_WEBHOOK: 알림을 올릴 채널의 웹후크 주소
+#   DISCORD_BOT_TOKEN: 반응을 읽고 태그할 봇의 토큰 (없으면 태그 없이 알림만 보냄)
 name: 디스코드 업데이트 알림
 
 on:
@@ -7,6 +9,11 @@ on:
     types: [published]
   workflow_dispatch:
     inputs:
+      mode:
+        description: 할 일 (미리보기는 아무것도 보내지 않음)
+        type: choice
+        options: [미리보기, 신청 메시지만, 알림 보내기]
+        default: 미리보기
       tag:
         description: 알림을 보낼 버전 (비우면 최신 버전)
         required: false
@@ -14,16 +21,21 @@ on:
 permissions:
   contents: read
 
+concurrency: discord
+
 jobs:
   notify:
     runs-on: ubuntu-latest
     steps:
       - name: 알림 보내기
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
-          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          MODE: ${{ github.event_name == 'release' && '알림 보내기' || inputs.mode }}
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
           MESSAGE: >-
             {
               username: "adofai progress note",
@@ -39,12 +51,10 @@ jobs:
               }]
             }
         run: |
-          if [ -n "$TAG" ]; then path="releases/tags/$TAG"; else path="releases/latest"; fi
-          gh api "repos/$REPO/$path" --jq "$MESSAGE" > message.json
-          if [ -z "$WEBHOOK" ]; then
-            echo "::warning::DISCORD_WEBHOOK 이 등록되지 않아서 보내지 않았습니다."
-            cat message.json
-            exit 0
-          fi
-          curl -sS --fail-with-body --retry 3 -o reply.json -H "Content-Type: application/json" -d @message.json "$WEBHOOK" || { cat reply.json; exit 1; }
-          echo "보냈습니다."
+          $path = if ($env:TAG) { "releases/tags/$env:TAG" } else { 'releases/latest' }
+          gh api "repos/$env:REPO/$path" --jq $env:MESSAGE | Set-Content message.json
+          if ($LASTEXITCODE) { exit 1 }
+          gh api "repos/$env:REPO/contents/.github/scripts/discord.ps1" -H 'Accept: application/vnd.github.raw' | Set-Content discord.ps1
+          if ($LASTEXITCODE) { exit 1 }
+          ./discord.ps1
+          exit $LASTEXITCODE
