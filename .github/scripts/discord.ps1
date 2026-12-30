@@ -12,7 +12,7 @@ Add-Type -AssemblyName System.Net.Http
 
 $hookUrl = $env:DISCORD_WEBHOOK
 $token = $env:DISCORD_BOT_TOKEN
-$mode = $env:MODE # 미리보기, 신청 메시지만, 알림 보내기
+$mode = $env:MODE # 미리보기, 신청 메시지만, 알림 보내기, 올린 알림 고치기
 $api = if ($env:DISCORD_API) { $env:DISCORD_API } else { 'https://discord.com/api/v10' } # 테스트에서만 바꿈
 $roleName = '모드 업데이트 알림'
 $signTitle = '업데이트 알림 받기'
@@ -104,8 +104,34 @@ function Sync-Role($signs) {
     }
 }
 
-$text = [IO.File]::ReadAllText((Join-Path (Get-Location) 'message.json'))
-$message = ConvertFrom-Json $text
+# 릴리스 설명을 디스코드 글로 바꿉니다. "**소제목**" 줄은 큰 소제목이 됩니다.
+# 한 메시지는 2000자까지라서, 길면 소제목 단위로 나눕니다. 태그는 마지막 메시지에 붙습니다.
+function Get-Parts($release, $tagRole) {
+    $body = (($release.body -replace "`r", '') -split '\*\*설치 방법')[0].Trim()
+    $body = [regex]::Replace($body, '(?m)^\*\*([^*\n]+)\*\*[ \t]*$', '## $1')
+    $first = $body.IndexOf('## ')
+    if ($first -gt 0) { $body = $body.Substring($first) } # 소제목이 있으면 맨 위의 요약 한 줄은 뺌
+    $end = "-# [다운로드](<$($release.url)>)"
+    if ($tagRole) { $end += " · <@&$tagRole>" }
+    $limit = 1950 - $end.Length
+    $list = New-Object Collections.Generic.List[string]
+    $now = "# adofai progress note $($release.tag) 업데이트`n-# Unity Mod Manager 필요 · 게임을 켜면 자동으로 업데이트됩니다"
+    foreach ($block in [regex]::Split($body, '\n+(?=## )')) {
+        if ($now.Length + $block.Length + 2 -le $limit) { $now += "`n`n$block"; continue }
+        $list.Add($now)
+        $now = ''
+        foreach ($line in $block -split "`n") {
+            if ($line.Length -gt $limit) { $line = $line.Substring(0, $limit - 1) + '…' }
+            if ($now.Length + $line.Length + 1 -gt $limit) { $list.Add($now); $now = '' }
+            $now += $(if ($now) { "`n" }) + $line
+        }
+    }
+    $list.Add("$now`n`n$end")
+    return , $list.ToArray()
+}
+
+$release = ConvertFrom-Json ([IO.File]::ReadAllText((Join-Path (Get-Location) 'release.json')))
+$text = (Get-Parts $release $null) -join "`n`n--- 다음 메시지 ---`n`n"
 if (-not $hookUrl) {
     Write-Output '::warning::DISCORD_WEBHOOK 이 등록되지 않아서 보내지 않았습니다.'
     Write-Output $text
@@ -130,6 +156,17 @@ else {
     catch { $failed = $_.Exception.Message; $role = $null }
 }
 
+if ($mode -eq '올린 알림 고치기') {
+    if ($failed -or -not $token) { Write-Output "::error::봇을 쓸 수 없어서 고치지 못했습니다. $failed"; exit 1 }
+    $parts = Get-Parts $release $role
+    $got = Send-Discord '채널 읽기' GET "$api/channels/$channel/messages?limit=100"
+    $old = @($got | Where-Object { $_ -and $_.author.id -eq $hook.id -and ($_.content -like "*$($release.tag) 업데이트*" -or (@($_.embeds).Count -gt 0 -and $_.embeds[0].title -like "*$($release.tag) 업데이트*")) })
+    if ($old.Count -ne 1 -or $parts.Count -ne 1) { Write-Output "::error::고칠 알림을 하나로 정할 수 없습니다. (찾은 알림 $($old.Count)개, 새 메시지 $($parts.Count)개)"; exit 1 }
+    [void](Send-Discord '알림 고치기' PATCH "$hookUrl/messages/$($old[0].id)" @{ content = $parts[0]; embeds = @(); allowed_mentions = @{ parse = @() } } $false)
+    Write-Output "$($release.tag) 알림을 고쳤습니다."
+    exit 0
+}
+
 if ($mode -notin '알림 보내기', '신청 메시지만') {
     Write-Output "미리보기입니다. 아무것도 보내지 않았습니다. 웹후크: 확인됨, 봇: $(if (-not $token) { '등록되지 않음' } elseif ($failed) { "문제 있음 ($failed)" } else { "확인됨, 신청 메시지 $($signs.Count)개" })"
     Write-Output $text
@@ -139,11 +176,11 @@ if ($mode -notin '알림 보내기', '신청 메시지만') {
 
 if ($mode -eq '알림 보내기') {
     # 봇에 문제가 있어도 알림은 태그 없이 보냅니다.
-    if ($role) {
-        $message | Add-Member content "<@&$role>" -Force
-        $message.allowed_mentions = @{ parse = @(); roles = @("$role") }
+    $mentions = @{ parse = @() }
+    if ($role) { $mentions.roles = @("$role") }
+    foreach ($part in (Get-Parts $release $role)) {
+        [void](Send-Discord '알림 보내기' POST "${hookUrl}?wait=true" @{ username = 'adofai progress note'; content = $part; allowed_mentions = $mentions } $false)
     }
-    [void](Send-Discord '알림 보내기' POST "${hookUrl}?wait=true" $message $false)
     Write-Output "알림을 보냈습니다. 태그: $(if ($role) { '함' } else { '안 함' })"
 }
 
