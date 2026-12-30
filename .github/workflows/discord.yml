@@ -12,7 +12,7 @@ on:
       mode:
         description: 할 일 (미리보기는 아무것도 보내지 않음)
         type: choice
-        options: [미리보기, 신청 메시지만, 알림 보내기]
+        options: [미리보기, 신청 메시지만, 알림 보내기, 올린 알림 고치기]
         default: 미리보기
       tag:
         description: 알림을 보낼 버전 (비우면 최신 버전)
@@ -36,23 +36,9 @@ jobs:
           MODE: ${{ github.event_name == 'release' && '알림 보내기' || inputs.mode }}
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
           DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
-          MESSAGE: >-
-            {
-              username: "adofai progress note",
-              allowed_mentions: {parse: []},
-              embeds: [{
-                title: (.tag_name + " 업데이트"),
-                url: .html_url,
-                color: 5616895,
-                description: ((.body // "") | gsub("\r"; "") | split("**설치 방법")[0] | sub("\\s+$"; "")
-                  | if length > 3800 then .[0:3800] + "…" else . end),
-                fields: [{name: "받는 방법", value: ("게임을 켜면 자동으로 업데이트됩니다.\n처음이라면 [여기에서 다운로드](" + .html_url + ")")}],
-                timestamp: .published_at
-              }]
-            }
         run: |
           $path = if ($env:TAG) { "releases/tags/$env:TAG" } else { 'releases/latest' }
-          gh api "repos/$env:REPO/$path" --jq $env:MESSAGE | Set-Content message.json
+          gh api "repos/$env:REPO/$path" --jq '{tag: .tag_name, url: .html_url, body: .body}' | Set-Content release.json
           if ($LASTEXITCODE) { exit 1 }
           gh api "repos/$env:REPO/contents/.github/scripts/discord.ps1" -H 'Accept: application/vnd.github.raw' | Set-Content discord.ps1
           if ($LASTEXITCODE) { exit 1 }
