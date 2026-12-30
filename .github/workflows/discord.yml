@@ -1,0 +1,50 @@
+# 릴리스를 올리면 디스코드 채널에 변경 내역을 보냅니다.
+# 웹후크 주소는 Settings > Secrets and variables > Actions 의 DISCORD_WEBHOOK 에만 넣습니다. 이 파일에 적지 마세요.
+name: 디스코드 업데이트 알림
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 알림을 보낼 버전 (비우면 최신 버전)
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: 알림 보내기
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+          WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          MESSAGE: >-
+            {
+              username: "adofai progress note",
+              allowed_mentions: {parse: []},
+              embeds: [{
+                title: (.tag_name + " 업데이트"),
+                url: .html_url,
+                color: 5616895,
+                description: ((.body // "") | gsub("\r"; "") | split("**설치 방법")[0] | sub("\\s+$"; "")
+                  | if length > 3800 then .[0:3800] + "…" else . end),
+                fields: [{name: "받는 방법", value: ("게임을 켜면 자동으로 업데이트됩니다.\n처음이라면 [여기에서 다운로드](" + .html_url + ")")}],
+                timestamp: .published_at
+              }]
+            }
+        run: |
+          if [ -n "$TAG" ]; then path="releases/tags/$TAG"; else path="releases/latest"; fi
+          gh api "repos/$REPO/$path" --jq "$MESSAGE" > message.json
+          if [ -z "$WEBHOOK" ]; then
+            echo "::warning::DISCORD_WEBHOOK 이 등록되지 않아서 보내지 않았습니다."
+            cat message.json
+            exit 0
+          fi
+          curl -sS --fail-with-body --retry 3 -o reply.json -H "Content-Type: application/json" -d @message.json "$WEBHOOK" || { cat reply.json; exit 1; }
+          echo "보냈습니다."
